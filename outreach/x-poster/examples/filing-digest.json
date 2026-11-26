@@ -1,0 +1,7 @@
+{
+  "markdown": "**Today on the TSX-V / CSE / ASX**\n\n- 14 new filings decoded across gold, uranium and critical minerals\n- Standouts: a 120,000 oz maiden resource (TSX-V) and an ASX gold PEA at 1.4 g/t\n- Full decoded summaries: https://orewire.com/insider\n\nDraft a 280-character post for @orewirehq. Keep the hook factual: what moved and why it matters to a PM.",
+  "sources": [
+    { "market": "TSX-V", "ticker": "ABC.V", "headline": "Maiden resource: 120,000 oz Au indicated" },
+    { "market": "ASX", "ticker": "XYZ", "headline": "Gold PEA: 1.4 g/t, 8-year mine life" }
+  ]
+}

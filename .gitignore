@@ -103,3 +103,6 @@ outreach/leads-*/missing_email_rows.csv
 outreach/leads-*/profile.json
 outreach/leads-*/*.log
 outreach/cf-bridge/bridge.log
+
+# --- X poster (contains the webhook key) ---
+outreach/x-poster/.env

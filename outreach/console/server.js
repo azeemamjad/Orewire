@@ -527,6 +527,59 @@ const server = http.createServer((req, res) => {
     })();
     return;
   }
+  // ---- Postal tracking diagnostics: why a message did/didn't get a pixel ----
+  if (url.pathname === "/api/postal-diag") {
+    (async () => {
+      let mysql;
+      try { mysql = require("mysql2/promise"); } catch (e) { res.writeHead(500, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "mysql2 not loadable" })); }
+      let conn;
+      try {
+        conn = await mysql.createConnection({
+          host: process.env.POSTAL_MESSAGE_DB_HOST || "postal-mariadb", port: 3306,
+          user: process.env.POSTAL_DB_USER || "root",
+          password: process.env.POSTAL_DB_PASSWORD || "",
+          connectTimeout: 8000,
+        });
+        const out = { track_domains: [], domains: [], pixels_by_day: [], now: new Date().toISOString() };
+        try {
+          const [td] = await conn.query(
+            "SELECT t.id, t.server_id, t.domain_id, t.name, t.dns_status, t.dns_error, t.dns_checked_at, t.ssl_enabled, t.track_clicks, t.track_loads, d.name AS sending_domain, d.verified_at FROM postal.track_domains t LEFT JOIN postal.domains d ON d.id = t.domain_id ORDER BY t.id"
+          );
+          out.track_domains = td.map(r => ({
+            id: r.id, sending_domain: r.sending_domain, full_domain: `${r.name}.${r.sending_domain}`,
+            dns_status: r.dns_status, dns_error: r.dns_error, dns_checked_at: r.dns_checked_at,
+            ssl_enabled: !!r.ssl_enabled, track_clicks: !!r.track_clicks, track_loads: !!r.track_loads,
+            domain_verified_at: r.verified_at,
+          }));
+          const [dom] = await conn.query(
+            "SELECT id, name, verified_at, spf_status, dkim_status, mx_status, return_path_status FROM postal.domains ORDER BY id"
+          );
+          out.domains = dom;
+        } catch (e) {
+          out.main_db_error = String(e.message).slice(0, 200);
+        }
+        const prefix = process.env.POSTAL_DB_PREFIX || "postal-server-";
+        const [dbs] = await conn.query("SHOW DATABASES");
+        const list = dbs.map(d => d.Database).filter(n => n && String(n).startsWith(prefix));
+        for (const n of list) {
+          try {
+            const [rows] = await conn.query(
+              `SELECT DATE(FROM_UNIXTIME(timestamp)) AS day, COUNT(*) AS total, SUM(COALESCE(tracked_images,0) > 0) AS with_pixel, SUM(loaded IS NOT NULL) AS opened FROM \`${n}\`.messages WHERE scope = 'outgoing' GROUP BY day ORDER BY day DESC LIMIT 20`
+            );
+            out.pixels_by_day = rows.map(r => ({ day: String(r.day), total: Number(r.total), with_pixel: Number(r.with_pixel || 0), opened: Number(r.opened || 0) }));
+          } catch (e) {
+            out.message_db_error = String(e.message).slice(0, 200);
+          }
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(out));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: String(e.message).slice(0, 200) }));
+      } finally { try { await conn.end(); } catch {} }
+    })();
+    return;
+  }
   // ---- email verification (Reacher, self-hosted on the VPS: port 25 is open there) ----
   // Used by the lead-enrichment pipeline before a guessed address is ever mailed.
   if (req.method === "POST" && url.pathname === "/api/verify-email") {
