@@ -93,6 +93,23 @@ Dokploy domain changes can be scripted with `outreach/dokploy-add-track-domains.
 `outreach/dokploy-set-track-domains.mjs` (logs in with `POST /api/auth/sign-in/email`,
 then `domain.byComposeId` / `domain.create` / `domain.update` / `compose.deploy`).
 
+### Tracking silently dies if `dns_status` is not `OK`
+
+Postal checks `track_domains.dns_status` at send time and drops the pixel when it is not
+exactly `OK`. `check_dns` only runs when a TrackDomain is created or when `postal-init`
+redeploys — one transient DNS miss during a deploy therefore stops tracking until the
+next deploy. That is what happened between 2026-11-15 and 2026-11-26: 24 tracked
+messages, then 400+ sent with no pixel.
+
+Two guards now exist:
+
+- `postal-bootstrap.rb` retries `check_dns` 4× with backoff.
+- the console re-resolves `track.<domain>` → `postal.emails.orewire.com` every 30 min and
+  repairs the column. Force it with `GET /api/track-heal`; look at the whole picture with
+  `GET /api/postal-diag` (`dns_status`, and per-day `total / with_pixel / opened`).
+- `node outreach/leads-2026-11-12/verify_tracking.mjs` sends one message, asserts the pixel
+  is in the HTML and that the URL returns a PNG (PASS/FAIL).
+
 ## 4. Deploy on Dokploy
 
 
