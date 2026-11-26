@@ -106,3 +106,5 @@ outreach/cf-bridge/bridge.log
 
 # --- X poster (contains the webhook key) ---
 outreach/x-poster/.env
+
+# deploy-trigger probe 2026-11-26
