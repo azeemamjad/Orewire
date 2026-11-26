@@ -57,7 +57,16 @@ end
       t.track_clicks = true
       t.track_loads = true
     end
-    td.check_dns
+    # A single transient DNS miss here used to be permanent: check_dns writes
+    # dns_status and nothing re-checks it, so every later message went out with
+    # no pixel (see console healTrackDomains for the runtime repair). Retry the
+    # lookup a few times instead of trusting one attempt.
+    status = nil
+    4.times do |attempt|
+      status = td.check_dns
+      break if status
+      sleep(3 + attempt * 2)
+    end
     puts "TRACKDOMAIN=#{td.full_name} dns=#{td.dns_status} ssl=#{td.ssl_enabled?} err=#{td.dns_error.to_s[0, 80]}"
   rescue => e
     puts "TRACKDOMAIN_ERROR=#{name}: #{e.message[0, 140]}"

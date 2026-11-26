@@ -216,6 +216,79 @@ async function tick() {
   save();
 }
 
+// ---------------- TrackDomain self-heal ----------------
+// Postal only inserts the tracking pixel when track_domains.dns_status is "OK",
+// and check_dns runs only on create or on a redeploy of postal-init. One
+// transient DNS miss during a deploy therefore leaves the column "Missing"
+// forever and every later message goes out with no pixel (that is exactly what
+// happened on 2026-11-15: 24 tracked messages, then nothing for 9 days).
+// The console runs continuously and already has the Postal DB, so re-check the
+// CNAMES here and repair the column.
+const TRACK_CNAME_TARGET = String(process.env.TRACK_CNAME_TARGET || "postal.emails.orewire.com").toLowerCase();
+const dnsResolver = require("dns");
+async function resolveCnames(host) {
+  const attempts = [
+    () => dnsResolver.promises.resolveCname(host),
+    () => {
+      const r = new dnsResolver.promises.Resolver({ timeout: 4000, tries: 2 });
+      r.setServers(["1.1.1.1", "8.8.8.8"]);
+      return r.resolveCname(host);
+    },
+  ];
+  for (const attempt of attempts) {
+    try {
+      const a = await attempt();
+      if (a && a.length) return a.map(x => String(x).replace(/\.$/, "").toLowerCase());
+    } catch {}
+  }
+  return [];
+}
+
+async function healTrackDomains(reason = "periodic") {
+  let mysql;
+  try { mysql = require("mysql2/promise"); } catch { return []; }
+  let conn;
+  const out = [];
+  try {
+    conn = await mysql.createConnection({
+      host: process.env.POSTAL_MESSAGE_DB_HOST || "postal-mariadb", port: 3306,
+      user: process.env.POSTAL_DB_USER || "root",
+      password: process.env.POSTAL_DB_PASSWORD || "",
+      connectTimeout: 8000,
+    });
+    const [rows] = await conn.query(
+      "SELECT t.id, t.name, t.dns_status, d.name AS sending_domain FROM postal.track_domains t JOIN postal.domains d ON d.id = t.domain_id"
+    );
+    for (const r of rows) {
+      const full = `${r.name}.${r.sending_domain}`.toLowerCase();
+      const cnames = await resolveCnames(full);
+      let status, err = null;
+      if (!cnames.length) {
+        status = "Missing";
+        err = `no CNAME record at ${full}`;
+      } else if (cnames.includes(TRACK_CNAME_TARGET)) {
+        status = "OK";
+      } else {
+        status = "Invalid";
+        err = `CNAME ${cnames.join(",")} should point to ${TRACK_CNAME_TARGET}`;
+      }
+      if (status !== r.dns_status) {
+        await conn.query(
+          "UPDATE postal.track_domains SET dns_status = ?, dns_error = ?, dns_checked_at = NOW() WHERE id = ?",
+          [status, err, r.id]
+        );
+        log(`[track-heal] ${full}: ${r.dns_status} -> ${status} (${reason})`);
+      }
+      out.push({ domain: full, previous: r.dns_status, status, cnames, error: err });
+    }
+  } catch (e) {
+    log("[track-heal] failed: " + String(e.message).slice(0, 140));
+  } finally {
+    try { await conn.end(); } catch {}
+  }
+  return out;
+}
+
 // ---------- inbound SMTP proxy (listmonk connects here) ----------
 function rewriteFrom(raw, mb) {
   const fromLine = `From: ${mb.display_name} <${mb.email}>`;
@@ -332,6 +405,9 @@ setInterval(() => {
   const mins = Number(ar.checkMinutes || state.settings.reply_check_minutes || 0);
   if (mins > 0 && Date.now() - lastReplyCheck > mins * 60000) { lastReplyCheck = Date.now(); checkReplies(); }
 }, 60000);
+// keep the track domains self-healed (see healTrackDomains) — every 30 min
+setTimeout(() => { healTrackDomains("startup").catch(() => {}); }, 15000);
+setInterval(() => { healTrackDomains("periodic").catch(() => {}); }, 30 * 60 * 1000);
 
 // ---------- web UI + API ----------
 const crypto = require("crypto");
@@ -528,6 +604,14 @@ const server = http.createServer((req, res) => {
     return;
   }
   // ---- Postal tracking diagnostics: why a message did/didn't get a pixel ----
+  if (url.pathname === "/api/track-heal") {
+    (async () => {
+      const results = await healTrackDomains("manual");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ target: TRACK_CNAME_TARGET, checked_at: new Date().toISOString(), results }));
+    })();
+    return;
+  }
   if (url.pathname === "/api/postal-diag") {
     (async () => {
       let mysql;
